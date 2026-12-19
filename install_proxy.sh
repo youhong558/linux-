@@ -98,21 +98,42 @@ install_xray() {
 configure_reality() {
     title "配置 VLESS-Reality"
 
-    read -rp "监听端口 [默认随机]: " REALITY_PORT
-    [[ -z "$REALITY_PORT" ]] && REALITY_PORT=$(random_port 10000 50000)
+    echo "以下每项直接回车 = 自动生成；输入已有值 = 沿用原节点配置"
+    echo ""
 
     read -rp "节点名称 [默认 Reality]: " REALITY_NAME
     [[ -z "$REALITY_NAME" ]] && REALITY_NAME="Reality"
 
+    read -rp "监听端口 [默认随机]: " REALITY_PORT
+    [[ -z "$REALITY_PORT" ]] && REALITY_PORT=$(random_port 10000 50000)
+
+    read -rp "UUID [默认随机生成]: " REALITY_UUID
+    if [[ -z "$REALITY_UUID" ]]; then
+        REALITY_UUID=$(gen_uuid)
+    elif ! [[ "$REALITY_UUID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+        error "UUID 格式不正确"
+    fi
+
     read -rp "伪装域名 [默认 www.microsoft.com]: " REALITY_DEST
     [[ -z "$REALITY_DEST" ]] && REALITY_DEST="www.microsoft.com"
 
-    # 生成密钥对
-    KEYS=$(xray x25519)
-    REALITY_PRIVATE=$(echo "$KEYS" | grep 'Private' | awk '{print $NF}')
-    REALITY_PUBLIC=$(echo "$KEYS"  | grep 'Public'  | awk '{print $NF}')
-    REALITY_UUID=$(gen_uuid)
-    REALITY_SID=$(openssl rand -hex 8)
+    read -rp "ShortID (1-16位十六进制，偶数位) [默认随机]: " REALITY_SID
+    if [[ -z "$REALITY_SID" ]]; then
+        REALITY_SID=$(openssl rand -hex 8)
+    elif ! [[ "$REALITY_SID" =~ ^([0-9a-fA-F]{2}){1,8}$ ]]; then
+        error "ShortID 必须是 2~16 位、长度为偶数的十六进制字符"
+    fi
+
+    # 密钥对：输入原私钥则自动推导公钥；兼容新旧版 xray x25519 的输出格式
+    read -rp "Reality 私钥 PrivateKey [默认自动生成新密钥对]: " REALITY_PRIVATE
+    if [[ -z "$REALITY_PRIVATE" ]]; then
+        KEYS=$(xray x25519)
+    else
+        KEYS=$(xray x25519 -i "$REALITY_PRIVATE")
+    fi
+    REALITY_PRIVATE=$(echo "$KEYS" | sed -n '1p' | awk '{print $NF}')
+    REALITY_PUBLIC=$(echo "$KEYS"  | sed -n '2p' | awk '{print $NF}')
+    [[ -z "$REALITY_PRIVATE" || -z "$REALITY_PUBLIC" ]] && error "密钥处理失败，请检查私钥是否正确"
     REALITY_SNI="$REALITY_DEST"
 
     mkdir -p /usr/local/etc/xray
@@ -240,25 +261,12 @@ configure_hysteria2() {
     read -rp "认证密码 [默认随机生成]: " HY2_PASSWORD
     [[ -z "$HY2_PASSWORD" ]] && HY2_PASSWORD=$(openssl rand -base64 16 | tr -d '=+/')
 
-    read -rp "混淆密码 (Salamander，回车不使用混淆): " HY2_OBFS
-
     echo ""
     echo "证书方式："
     echo "  1) 自签证书 (无需域名，推荐)"
     echo "  2) ACME 自动申请 (需要域名)"
     read -rp "选择 [1]: " CERT_MODE
     [[ -z "$CERT_MODE" ]] && CERT_MODE=1
-
-    # 混淆配置块（为空则不启用）
-    HY2_OBFS_BLOCK=""
-    if [[ -n "$HY2_OBFS" ]]; then
-        HY2_OBFS_BLOCK="
-obfs:
-  type: salamander
-  salamander:
-    password: ${HY2_OBFS}
-"
-    fi
 
     # ---- 步骤1: 先创建证书目录 ----
     mkdir -p "$HY2_CERT_DIR"
@@ -283,7 +291,7 @@ acme:
 auth:
   type: password
   password: ${HY2_PASSWORD}
-${HY2_OBFS_BLOCK}
+
 masquerade:
   type: proxy
   proxy:
@@ -324,7 +332,7 @@ tls:
 auth:
   type: password
   password: ${HY2_PASSWORD}
-${HY2_OBFS_BLOCK}
+
 masquerade:
   type: proxy
   proxy:
@@ -368,7 +376,6 @@ IP       : ${SERVER_IP}
 SNI      : ${HY2_SNI}
 证书模式 : $( [[ "$CERT_MODE" == "2" ]] && echo "ACME域名" || echo "自签(insecure)" )
 证书指纹 : $( [[ "$CERT_MODE" == "2" ]] && echo "ACME证书无需固定" || echo "${HY2_PIN}" )
-混淆     : $( [[ -n "$HY2_OBFS" ]] && echo "salamander / ${HY2_OBFS}" || echo "未启用" )
 EOF
 
     local SHARE_LINK
@@ -377,7 +384,6 @@ EOF
     else
         SHARE_LINK="hysteria2://${HY2_PASSWORD}@${SERVER_IP}:${HY2_PORT}?sni=${HY2_SNI}&pinSHA256=${HY2_PIN}"
     fi
-    [[ -n "$HY2_OBFS" ]] && SHARE_LINK="${SHARE_LINK}&obfs=salamander&obfs-password=${HY2_OBFS}"
     SHARE_LINK="${SHARE_LINK}#${HY2_NAME}"
     echo "$SHARE_LINK" >> /root/hysteria2_info.txt
 
@@ -400,12 +406,6 @@ EOF
       - h3
 CEOF
     [[ -n "$CLASH_FP" ]] && echo "$CLASH_FP" >> /root/clash_hy2.part
-    if [[ -n "$HY2_OBFS" ]]; then
-        cat >> /root/clash_hy2.part <<CEOF
-    obfs: salamander
-    obfs-password: ${HY2_OBFS}
-CEOF
-    fi
 
     echo ""
     cat /root/hysteria2_info.txt
